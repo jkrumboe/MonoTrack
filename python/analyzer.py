@@ -2237,6 +2237,32 @@ def _assign_teams_from_court(results, corners_norm, img_w, img_h):
     return team1, team2
 
 
+class FrameClock:
+    """
+    Frame times in seconds from the first frame, taken from each frame's PTS.
+
+    Phone videos are often variable frame rate, so frame_index / fps drifts
+    from the real time (a 0.2 s stall puts every later frame 0.2 s early).
+    The PTS comes from OpenCV's CAP_PROP_POS_MSEC read right after the frame,
+    which is that frame's own presentation time. A missing or out-of-order
+    PTS falls back to the previous time plus 1 / fps, so times always rise.
+    """
+
+    def __init__(self, fps: float):
+        self.step = 1.0 / (fps or 30.0)
+        self.t0 = None
+        self.last = None
+
+    def time(self, pts_s) -> float:
+        valid = pts_s is not None and math.isfinite(pts_s) and pts_s >= 0
+        if valid and self.t0 is None:
+            self.t0 = pts_s
+        t = pts_s - self.t0 if valid and self.t0 is not None else None
+        if t is None or (self.last is not None and t <= self.last):
+            t = 0.0 if self.last is None else self.last + self.step
+        self.last = t
+        return round(t, 4)
+
 
 def analyze_video_cv(video_path: str):
     """
@@ -2345,7 +2371,8 @@ def analyze_video_cv(video_path: str):
             if not ret:
                 decoded.put(_DONE)
                 return
-            decoded.put(f)
+            # This frame's PTS (s): read right after the frame, it is its own.
+            decoded.put((f, cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0))
 
     def _track_motion():
         while (f := to_motion.get()) is not _DONE:
@@ -2430,13 +2457,15 @@ def analyze_video_cv(video_path: str):
     # automatic search still runs: the two compete in _fit_court_to_lines.
     saved_corners = None
 
+    clock = FrameClock(fps)
     while True:
-        frame = decoded.get()
-        if frame is _DONE:
+        item = decoded.get()
+        if item is _DONE:
             break
+        frame, pts_s = item
         to_motion.put(frame)
 
-        timestamp = round(frame_idx / fps, 4)
+        timestamp = clock.time(pts_s)
         fh, fw = frame.shape[:2]
         if frame_idx == 0:
             first_frame = frame.copy()   # matched against courts saved earlier
@@ -2587,8 +2616,8 @@ def analyze_video_cv(video_path: str):
             threading.Thread(target=_decode, daemon=True).start()
             fi2 = 0
             with _timed("ball"):
-                while (frame2 := decoded.get()) is not _DONE:
-                    _take_ball(stream.push(frame2))
+                while (item2 := decoded.get()) is not _DONE:
+                    _take_ball(stream.push(item2[0]))
                     fi2 += 1
                     percent = int(fi2 / max(total_frames, 1) * 100)
                     if percent % 5 == 0:
