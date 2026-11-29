@@ -19,7 +19,7 @@ import RecordView from "./components/RecordView";
 import HomeScreen from "./components/HomeScreen";
 import { BrandMark, IconAlert, IconCheck, IconClose, IconEdit, IconLayers, IconRefresh, IconSplit, IconTarget } from "./components/Icons";
 import {
-  backendKind, canRecord, getBackend, loadSettings, type Backend,
+  backendKind, canRecord, getBackend, PHONE_SCREEN_QUERY, loadSettings, type Backend,
 } from "./platform/backend";
 import { buildMatchTimeline, nextRallyAfter, rallyAt, type Side } from "./utils/matchTimeline";
 import { type BallFrameDebug, type BallTouch, type PhysicsReprojectionDebug, type SolverTrace, type TouchSplitDecision, type TrajectoryMode } from "./utils/ballReconstruction";
@@ -240,6 +240,18 @@ function App() {
   /** Surfaces failures from the file dialog, which otherwise fail silently. */
   const [openError, setOpenError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("side-by-side");
+  // A phone has no room for Inspect & edit: it gets only the two watching views
+  // (and the court alignment, laid over the side-by-side video).
+  const [phoneScreen, setPhoneScreen] = useState(() => window.matchMedia(PHONE_SCREEN_QUERY).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(PHONE_SCREEN_QUERY);
+    const onChange = () => setPhoneScreen(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  useEffect(() => {
+    if (phoneScreen && viewMode === "inspect") setViewMode("side-by-side");
+  }, [phoneScreen, viewMode]);
   const [sidebarTab, setSidebarTab] = useState<"match" | "stats" | "court" | "ball-debug" | "depth">("match");
   const [_videoDuration, setVideoDuration] = useState<number | null>(null);
   const [videoSize, setVideoSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -1229,13 +1241,15 @@ function App() {
                   >
                     <IconLayers size={14} />Overlay
                   </button>
-                  <button
-                    className={`view-btn ${viewMode === "inspect" ? "active" : ""}`}
-                    onClick={() => { setViewMode("inspect"); setShowCalibration(false); }}
-                    title="Check the rally and correct the ball path and touches"
-                  >
-                    <IconEdit size={14} />Inspect &amp; edit
-                  </button>
+                  {!phoneScreen && (
+                    <button
+                      className={`view-btn ${viewMode === "inspect" ? "active" : ""}`}
+                      onClick={() => { setViewMode("inspect"); setShowCalibration(false); }}
+                      title="Check the rally and correct the ball path and touches"
+                    >
+                      <IconEdit size={14} />Inspect &amp; edit
+                    </button>
+                  )}
                 </div>
                 <div className="view-toolbar-status">
                   {solving && (
@@ -1259,7 +1273,7 @@ function App() {
               </div>
 
               {viewMode === "side-by-side" && (
-                <div className="split-view" style={{ "--split": `${splitPct}%` } as React.CSSProperties}>
+                <div className={`split-view ${showCalibration ? "aligning" : ""}`} style={{ "--split": `${splitPct}%` } as React.CSSProperties}>
                   <div
                     className="split-pane"
                     ref={setSplitVideoEl}

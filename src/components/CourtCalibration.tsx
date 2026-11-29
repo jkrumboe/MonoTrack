@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useLayoutEffect } from "react";
 import * as THREE from "three";
 import { getBackend } from "../platform/backend";
 import { aimCamera, type CalibrationResult, solveCameraIterative } from "../utils/cameraSolver";
@@ -75,7 +75,26 @@ const AUTO_CORNER_WORLD: [number, number][] = [
 ];
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 4;
+const MAX_ZOOM = 6;
+/** A press that moves less than this (screen px) is a tap: it places a point. More pans. */
+const TAP_SLOP_PX = 8;
+/** A point starts moving once the finger or mouse has moved this far, so a tap on it does not nudge it. */
+const DRAG_SLOP_PX = 3;
+
+/** The pane's zoom: the stage is scaled by `k` about the pane's top-left, then shifted by (x, y) screen px. */
+type ViewT = { k: number; x: number; y: number };
+const IDENTITY_VIEW: ViewT = { k: 1, x: 0, y: 0 };
+
+/** What the pointers on the stage are doing. */
+type Gesture =
+  /** Down on the picture: a tap places a point, a drag pans. */
+  | { kind: "press"; id: number; sx: number; sy: number; from: ViewT; panning: boolean; canPlace: boolean }
+  /** Down on a point: it moves by the pointer's travel, so the finger need not cover it. */
+  | { kind: "drag"; id: number; index: number; sx: number; sy: number; from: Pt; active: boolean }
+  /** Two fingers: zoom about their midpoint, which stays over the same spot of the court. */
+  | { kind: "pinch"; d0: number; k0: number; s0: Pt };
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 interface DebugStep {
   label: string;
@@ -152,16 +171,17 @@ export default function CourtCalibration({
   const activePoint = step < N ? order[step] : -1;
   const placedCount = points.filter(Boolean).length;
   const labelOf = (i: number) => (view === "side" ? SIDE_LABELS[i] : CALIBRATION_POINTS_3D[i].label);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
   /** A projected point was dragged, so the points no longer show `initialCalibration` as it is. */
   const [moved, setMoved] = useState(false);
+  const movedRef = useRef(false);
   const [debugInfo, setDebugInfo] = useState<DebugInfo | null>(null);
   const [autoStatus, setAutoStatus] = useState<string>("");
   const [zoomedStep, setZoomedStep] = useState<number | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [isPanning, setIsPanning] = useState(false);
-  const panStartRef = useRef<{ mouseX: number; mouseY: number; panX: number; panY: number } | null>(null);
+  const [vt, setVtState] = useState<ViewT>(IDENTITY_VIEW);
+  /** The view as last set, for pointer handlers that run between renders. */
+  const vtRef = useRef<ViewT>(IDENTITY_VIEW);
+  const pointers = useRef(new Map<number, Pt>());
+  const gesture = useRef<Gesture | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Debug state: filled after each Apply to show step-by-step pipeline
@@ -189,9 +209,57 @@ export default function CourtCalibration({
   } | null>(null);
   const [activeStep, setActiveStep] = useState(1);
 
-  useEffect(() => {
-    onViewTransformChange?.({ zoom, panX: pan.x, panY: pan.y });
-  }, [zoom, pan.x, pan.y, onViewTransformChange]);
+  // The parent zooms the layer holding the video and this editor, so the
+  // video, the points and the guide lines all scale together. A layout effect,
+  // so the parent's new transform lands in the same paint as this render.
+  useLayoutEffect(() => {
+    onViewTransformChange?.({ zoom: vt.k, panX: vt.x, panY: vt.y });
+  }, [vt, onViewTransformChange]);
+
+  /** Set the view, kept so the picture always covers the pane. */
+  const setVt = useCallback((next: ViewT) => {
+    const el = containerRef.current;
+    const k = clamp(next.k, MIN_ZOOM, MAX_ZOOM);
+    const w = el?.clientWidth ?? 0;
+    const h = el?.clientHeight ?? 0;
+    vtRef.current = { k, x: clamp(next.x, w - w * k, 0), y: clamp(next.y, h - h * k, 0) };
+    setVtState(vtRef.current);
+  }, []);
+
+  /**
+   * The pane's top-left on screen. This editor sits inside the layer the
+   * parent zooms, so the pane is that layer's parent, which does not move.
+   */
+  const paneOrigin = useCallback(() => {
+    const el = containerRef.current;
+    const pane = el?.parentElement?.parentElement ?? el;
+    if (!pane) return { left: 0, top: 0 };
+    const r = pane.getBoundingClientRect();
+    return { left: r.left + pane.clientLeft, top: r.top + pane.clientTop };
+  }, []);
+
+  /** A screen point in the unzoomed stage's px. */
+  const toStage = useCallback((clientX: number, clientY: number): Pt => {
+    const o = paneOrigin();
+    const { k, x, y } = vtRef.current;
+    return { x: (clientX - o.left - x) / k, y: (clientY - o.top - y) / k };
+  }, [paneOrigin]);
+
+  /** Zoom to `k`, keeping the court under a screen point where it is. */
+  const zoomAt = useCallback((clientX: number, clientY: number, k: number) => {
+    const o = paneOrigin();
+    const s = toStage(clientX, clientY);
+    const kc = clamp(k, MIN_ZOOM, MAX_ZOOM);
+    setVt({ k: kc, x: clientX - o.left - s.x * kc, y: clientY - o.top - s.y * kc });
+  }, [paneOrigin, toStage, setVt]);
+
+  /** The zoom buttons zoom about the pane's centre. */
+  const zoomBy = useCallback((f: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const o = paneOrigin();
+    zoomAt(o.left + el.clientWidth / 2, o.top + el.clientHeight / 2, vtRef.current.k * f);
+  }, [paneOrigin, zoomAt]);
 
   const getVideoAspect = useCallback(() => {
     const container = containerRef.current;
@@ -203,23 +271,25 @@ export default function CourtCalibration({
     return width / height;
   }, [width, height]);
 
+  /** A screen point as a fraction of the stage. The zoom is undone once, as it is applied once (by the parent). */
   const clientToNormalized = useCallback((clientX: number, clientY: number) => {
     const container = containerRef.current;
-    if (!container) return null;
-    const rect = container.getBoundingClientRect();
-    const lx = clientX - rect.left;
-    const ly = clientY - rect.top;
-    const stageX = (lx - pan.x) / zoom;
-    const stageY = (ly - pan.y) / zoom;
+    if (!container || container.clientWidth === 0 || container.clientHeight === 0) return null;
+    const s = toStage(clientX, clientY);
     return {
-      x: Math.max(0, Math.min(1, stageX / rect.width)),
-      y: Math.max(0, Math.min(1, stageY / rect.height)),
+      x: clamp(s.x / container.clientWidth, 0, 1),
+      y: clamp(s.y / container.clientHeight, 0, 1),
     };
-  }, [pan.x, pan.y, zoom]);
+  }, [toStage]);
 
-  // In adjust mode, project current calibration corners to 2D on mount
+  /** The calibration whose projection the view was last reset for. */
+  const projectedFor = useRef<CalibrationResult | null>(null);
+
+  // In adjust mode, project the current calibration's points onto the picture.
+  // With a moving camera the mapping changes with the frame, and the points
+  // follow it, until one has been dragged: then they are the user's and stay.
   useEffect(() => {
-    if (!adjusting || !initialCalibration) return;
+    if (!adjusting || !initialCalibration || movedRef.current) return;
     const aspect = getVideoAspect();
     const cam = new THREE.PerspectiveCamera(initialCalibration.fov, aspect, 0.1, 500);
     aimCamera(cam, initialCalibration);
@@ -260,24 +330,12 @@ export default function CourtCalibration({
     }
     setPoints(projected);
     setStep(CALIBRATION_POINTS_3D.length);
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  }, [adjusting, initialCalibration, getVideoAspect, fromReference]);
-
-  const handleClick = useCallback(
-    (e: React.MouseEvent) => {
-      if (adjusting) return;
-      if (dragIndex !== null || isPanning) return;
-      const pos = clientToNormalized(e.clientX, e.clientY);
-      if (!pos) return;
-
-      if (activePoint >= 0) {
-        setPoints((prev) => { const next = [...prev]; next[activePoint] = pos; return next; });
-        setStep((prev) => prev + 1);
-      }
-    },
-    [adjusting, activePoint, dragIndex, isPanning, clientToNormalized]
-  );
+    // Only a new calibration resets the zoom; a new frame keeps it.
+    if (projectedFor.current !== initialCalibration) {
+      projectedFor.current = initialCalibration;
+      setVt(IDENTITY_VIEW);
+    }
+  }, [adjusting, initialCalibration, getVideoAspect, fromReference, setVt]);
 
   /** Switch behind/side naming; placements so far no longer mean anything. */
   const handleView = useCallback((v: CourtView) => {
@@ -295,50 +353,101 @@ export default function CourtCalibration({
     setStep((prev) => prev + 1);
   }, [activePoint]);
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent, index: number) => {
-      e.stopPropagation();
-      if (e.button !== 0) return;
-      setDragIndex(index);
-    },
-    []
-  );
-
-  const handlePanStart = useCallback((e: React.MouseEvent) => {
-    if (e.button !== 1 && e.button !== 2 && !e.altKey) return;
-    e.preventDefault();
-    panStartRef.current = {
-      mouseX: e.clientX,
-      mouseY: e.clientY,
-      panX: pan.x,
-      panY: pan.y,
+  /** Two fingers down: zoom from here, about their midpoint. */
+  const startPinch = useCallback(() => {
+    const [a, b] = [...pointers.current.values()];
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    gesture.current = {
+      kind: "pinch",
+      d0: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      k0: vtRef.current.k,
+      s0: toStage(mid.x, mid.y),
     };
-    setIsPanning(true);
-  }, [pan.x, pan.y]);
+  }, [toStage]);
 
-  const handleWheel = useCallback((e: WheelEvent) => {
-    e.preventDefault();
+  /** A pointer goes down on the stage, or on point `index`. Mouse, touch and pen alike. */
+  const handlePointerDown = useCallback((e: React.PointerEvent, index?: number) => {
+    // The buttons and panels handle their own taps.
+    if ((e.target as Element).closest(".calibration-chrome")) return;
+    if (e.pointerType === "mouse" && e.button > 2) return;
     const container = containerRef.current;
     if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    if (e.pointerType === "mouse") e.preventDefault(); // no text selection while dragging
+    container.setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size >= 2) { startPinch(); return; }
+    const p = index === undefined ? null : points[index];
+    gesture.current = p && e.button === 0
+      ? { kind: "drag", id: e.pointerId, index: index!, sx: e.clientX, sy: e.clientY, from: p, active: false }
+      : { kind: "press", id: e.pointerId, sx: e.clientX, sy: e.clientY, from: vtRef.current, panning: false, canPlace: e.button === 0 };
+  }, [points, startPinch]);
 
-    setZoom((prev) => {
-      const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev * factor));
-      if (next === prev) return prev;
-      setPan((curr) => {
-        const worldX = (px - curr.x) / prev;
-        const worldY = (py - curr.y) / prev;
-        return {
-          x: px - worldX * next,
-          y: py - worldY * next,
-        };
+  const handlePointerMove = useCallback((e: React.PointerEvent) => {
+    const pts = pointers.current;
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g = gesture.current;
+    if (!g) return;
+    if (g.kind === "pinch") {
+      const [a, b] = [...pts.values()];
+      if (!b) return;
+      const o = paneOrigin();
+      const k = clamp(g.k0 * Math.hypot(a.x - b.x, a.y - b.y) / g.d0, MIN_ZOOM, MAX_ZOOM);
+      setVt({
+        k,
+        x: (a.x + b.x) / 2 - o.left - g.s0.x * k,
+        y: (a.y + b.y) / 2 - o.top - g.s0.y * k,
       });
-      return next;
-    });
-  }, []);
+      return;
+    }
+    if (g.id !== e.pointerId) return;
+    const dx = e.clientX - g.sx;
+    const dy = e.clientY - g.sy;
+    if (g.kind === "drag") {
+      if (!g.active && Math.hypot(dx, dy) < DRAG_SLOP_PX) return;
+      g.active = true;
+      const el = containerRef.current;
+      if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
+      // Screen travel → stage fraction: undo the zoom once.
+      const k = vtRef.current.k;
+      const pos = {
+        x: clamp(g.from.x + dx / (k * el.clientWidth), 0, 1),
+        y: clamp(g.from.y + dy / (k * el.clientHeight), 0, 1),
+      };
+      movedRef.current = true;
+      setMoved(true);
+      setPoints((prev) => { const next = [...prev]; next[g.index] = pos; return next; });
+      return;
+    }
+    if (!g.panning && Math.hypot(dx, dy) < TAP_SLOP_PX) return;
+    g.panning = true;
+    setVt({ k: g.from.k, x: g.from.x + dx, y: g.from.y + dy });
+  }, [paneOrigin, setVt]);
+
+  const handlePointerUp = useCallback((e: React.PointerEvent) => {
+    const pts = pointers.current;
+    if (!pts.delete(e.pointerId)) return;
+    const g = gesture.current;
+    if (g?.kind === "pinch") {
+      // One finger left: carry on panning with it, from where the view is now.
+      const rest = [...pts.entries()];
+      if (rest.length >= 2) startPinch();
+      else if (rest.length === 1) {
+        const [id, p] = rest[0];
+        gesture.current = { kind: "press", id, sx: p.x, sy: p.y, from: vtRef.current, panning: true, canPlace: false };
+      } else gesture.current = null;
+      return;
+    }
+    if (!g || g.id !== e.pointerId) return;
+    gesture.current = null;
+    // A tap on the picture places the point asked for.
+    if (g.kind === "press" && e.type === "pointerup" && g.canPlace && !g.panning && !adjusting && activePoint >= 0) {
+      const pos = clientToNormalized(e.clientX, e.clientY);
+      if (!pos) return;
+      setPoints((prev) => { const next = [...prev]; next[activePoint] = pos; return next; });
+      setStep((prev) => prev + 1);
+    }
+  }, [adjusting, activePoint, clientToNormalized, startPinch]);
 
   // Attached natively, not as React's onWheel: React's wheel listener is
   // passive, so preventDefault() there is ignored and the wheel would both
@@ -346,45 +455,13 @@ export default function CourtCalibration({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    container.addEventListener("wheel", handleWheel, { passive: false });
-    return () => container.removeEventListener("wheel", handleWheel);
-  }, [handleWheel]);
-
-  useEffect(() => {
-    if (dragIndex === null && !isPanning) return;
-
-    const handleMouseMove = (e: MouseEvent) => {
-      if (dragIndex !== null) {
-        const pos = clientToNormalized(e.clientX, e.clientY);
-        if (!pos) return;
-        setMoved(true);
-        setPoints((prev) => {
-          const next = [...prev];
-          next[dragIndex] = pos;
-          return next;
-        });
-      } else if (isPanning && panStartRef.current) {
-        const s = panStartRef.current;
-        setPan({
-          x: s.panX + (e.clientX - s.mouseX),
-          y: s.panY + (e.clientY - s.mouseY),
-        });
-      }
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      zoomAt(e.clientX, e.clientY, vtRef.current.k * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
     };
-
-    const handleMouseUp = () => {
-      setDragIndex(null);
-      setIsPanning(false);
-      panStartRef.current = null;
-    };
-
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
-    };
-  }, [dragIndex, isPanning, clientToNormalized]);
+    container.addEventListener("wheel", onWheel, { passive: false });
+    return () => container.removeEventListener("wheel", onWheel);
+  }, [zoomAt]);
 
   const handleApply = useCallback(() => {
     if (placedCount < MIN_POINTS) return;
@@ -493,9 +570,8 @@ export default function CourtCalibration({
     setStep(0);
     setDebugInfo(null);
     setPipeline(null);
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  }, []);
+    setVt(IDENTITY_VIEW);
+  }, [setVt]);
 
   const handleAutoDetect = useCallback(async () => {
     if (!videoPath) {
@@ -568,63 +644,33 @@ export default function CourtCalibration({
     <div
       ref={containerRef}
       className="calibration-overlay"
-      onClick={handleClick}
-      onMouseDown={handlePanStart}
+      onPointerDown={(e) => handlePointerDown(e)}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       onContextMenu={(e) => e.preventDefault()}
-      style={{ width: "100%", height: "100%", position: "absolute", top: 0, left: 0, cursor: adjusting ? "default" : activePoint >= 0 ? "crosshair" : "default", zIndex: 20 }}
+      style={{
+        cursor: !adjusting && activePoint >= 0 ? "crosshair" : "default",
+        // Points keep their size on screen whatever the zoom.
+        "--cal-k": vt.k,
+      } as React.CSSProperties}
     >
-      <div className="calibration-instructions">
-        {confirmAuto && (
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>
-            {initialCalibration
-              ? "Check the court before the rallies are worked out."
-              : "The court could not be found automatically: place it by hand, or try Auto Detect on another frame."}
-          </div>
-        )}
-        {offerAuto ? (
-          <span>These points are the auto-detected court. If they sit on the court lines, use it as it is. If not, drag them into place and Solve, or Re-place points to click them afresh.</span>
-        ) : adjusting ? (
-          <span>Drag points to adjust intersections. Mouse wheel zooms, middle/right drag pans. Way off? Pick Behind/Side or Re-place points to click them afresh.</span>
-        ) : activePoint >= 0 ? (
-          <span>
-            Click point <strong>{step + 1}/{N}</strong>:{" "}
-            <span style={{ color: CALIBRATION_POINTS_3D[activePoint].color }}>
-              {labelOf(activePoint)}
-            </span>
-            {" "}<span style={{ opacity: 0.75 }}>(Skip it if it is not in the picture; {MIN_POINTS}+ needed, {placedCount} placed)</span>
-          </span>
-        ) : placedCount >= MIN_POINTS ? (
-          <span>Drag points, then Solve ({placedCount} placed)</span>
-        ) : (
-          <span>Only {placedCount} placed: at least {MIN_POINTS} are needed. Reset and try another frame.</span>
-        )}
-      </div>
-
-      <div
-        style={{
-          position: "absolute",
-          inset: 0,
-          transformOrigin: "0 0",
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-        }}
-      >
-
+      {/* Not transformed: the parent zooms this layer with the video. */}
+      <div className="calibration-stage">
         {points.map((p, i) => p && (
           <div
             key={i}
-            onMouseDown={(e) => handleMouseDown(e, i)}
+            onPointerDown={(e) => { e.stopPropagation(); handlePointerDown(e, i); }}
             className="calibration-point"
             style={{
               left: `${p.x * 100}%`,
               top: `${p.y * 100}%`,
               backgroundColor: CALIBRATION_POINTS_3D[i].color,
-              cursor: "grab",
             }}
           >
             <span className="calibration-point-label">{labelOf(i)}</span>
           </div>
         ))}
-
         {(placedCount >= 2 || pipeline !== null) && (
           <svg style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
             {/* Guide lines between placed points */}
@@ -636,7 +682,7 @@ export default function CourtCalibration({
                   key={i}
                   x1={`${pa.x * 100}%`} y1={`${pa.y * 100}%`}
                   x2={`${pb.x * 100}%`} y2={`${pb.y * 100}%`}
-                  stroke="rgba(255,255,255,0.6)" strokeWidth="2" strokeDasharray="6,4"
+                  stroke="rgba(255,255,255,0.6)" strokeWidth={2 / vt.k} strokeDasharray={`${6 / vt.k},${4 / vt.k}`}
                 />
               );
             })}
@@ -653,10 +699,10 @@ export default function CourtCalibration({
                 <g key={`rp-${i}`}>
                   <line x1={`${p.x * 100}%`} y1={`${p.y * 100}%`}
                         x2={`${rp.x * 100}%`} y2={`${rp.y * 100}%`}
-                        stroke={col} strokeWidth="1.5" opacity="0.9" />
+                        stroke={col} strokeWidth={1.5 / vt.k} opacity="0.9" />
                   <circle cx={`${rp.x * 100}%`} cy={`${rp.y * 100}%`}
-                          r="10" fill="none" stroke={col} strokeWidth="2" strokeDasharray="4,3" />
-                  <text x={`${mx}%`} y={`${my}%`} fill={col} fontSize="10"
+                          r={10 / vt.k} fill="none" stroke={col} strokeWidth={2 / vt.k} strokeDasharray={`${4 / vt.k},${3 / vt.k}`} />
+                  <text x={`${mx}%`} y={`${my}%`} fill={col} fontSize={10 / vt.k}
                         textAnchor="middle" dy="-3" style={{ fontFamily: "monospace" }}>
                     {err.toFixed(0)}px
                   </text>
@@ -664,6 +710,38 @@ export default function CourtCalibration({
               );
             })}
           </svg>
+        )}
+      </div>
+
+      {/* Undoes the parent's zoom, so the controls stay where they are on screen. */}
+      <div
+        className="calibration-chrome"
+        style={{ transform: `scale(${1 / vt.k}) translate(${-vt.x}px, ${-vt.y}px)` }}
+      >
+      <div className="calibration-instructions">
+        {confirmAuto && (
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            {initialCalibration
+              ? "Check the court before the rallies are worked out."
+              : "The court could not be found automatically: place it by hand, or try Auto Detect on another frame."}
+          </div>
+        )}
+        {offerAuto ? (
+          <span>These points are the auto-detected court. If they sit on the court lines, use it as it is. If not, drag them into place and Solve, or Re-place points to click them afresh.</span>
+        ) : adjusting ? (
+          <span>Drag points onto the line crossings. Scroll or pinch to zoom, drag the picture to move it. Way off? Pick Behind/Side or Re-place points to place them afresh.</span>
+        ) : activePoint >= 0 ? (
+          <span>
+            Tap or click point <strong>{step + 1}/{N}</strong>:{" "}
+            <span style={{ color: CALIBRATION_POINTS_3D[activePoint].color }}>
+              {labelOf(activePoint)}
+            </span>
+            {" "}<span style={{ opacity: 0.75 }}>(Skip it if it is not in the picture; {MIN_POINTS}+ needed, {placedCount} placed)</span>
+          </span>
+        ) : placedCount >= MIN_POINTS ? (
+          <span>Drag points, then Solve ({placedCount} placed)</span>
+        ) : (
+          <span>Only {placedCount} placed: at least {MIN_POINTS} are needed. Reset and try another frame.</span>
         )}
       </div>
 
@@ -684,9 +762,9 @@ export default function CourtCalibration({
             title="The detected court matches the lines: use it">✓ Use auto-detected court</button>
         )}
         {!adjusting && <button className="btn btn-primary" onClick={handleAutoDetect}>Auto Detect</button>}
-        <button className="btn btn-secondary" onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z / 1.2))}>−</button>
-        <button className="btn btn-secondary" onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z * 1.2))}>+</button>
-        <button className="btn btn-secondary" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>Fit</button>
+        <button className="btn btn-secondary" onClick={() => zoomBy(1 / 1.4)} title="Zoom out">−</button>
+        <button className="btn btn-secondary" onClick={() => zoomBy(1.4)} title="Zoom in">+</button>
+        <button className="btn btn-secondary" onClick={() => setVt(IDENTITY_VIEW)} title="Show the whole picture">Fit</button>
         {(adjusting || activePoint < 0) && placedCount >= MIN_POINTS && !pipeline && (
           <button className="btn btn-primary" onClick={handleApply}>Solve →</button>
         )}
@@ -915,7 +993,7 @@ export default function CourtCalibration({
           onClick={(e) => e.stopPropagation()}
           style={{
             position: "absolute", top: 0, right: 0, bottom: 0,
-            width: "340px",
+            width: "min(340px, 100%)",
             background: "rgba(10,12,16,0.97)",
             borderLeft: "1px solid rgba(255,255,255,0.12)",
             zIndex: 25,
@@ -993,6 +1071,7 @@ export default function CourtCalibration({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

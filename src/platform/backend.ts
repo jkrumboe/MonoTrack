@@ -110,6 +110,12 @@ export function saveSettings(s: Settings) {
 export const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export const isMobileDevice = () =>
   typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+/**
+ * A phone-sized screen: a narrow window (the CSS phone breakpoint) or a phone
+ * held sideways, whose landscape width is past that breakpoint.
+ */
+export const PHONE_SCREEN_QUERY =
+  "(max-width: 800px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse)";
 /** The phone/tablet can record: a camera API and a recorder. */
 export const canRecord = () =>
   typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
