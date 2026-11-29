@@ -18,6 +18,7 @@ npm run eval -- --real                        # real clips only
 npm run eval -- --save-baseline               # only after the scores have been reviewed
 npm run eval:diag -- <clip>                   # where one clip goes wrong, as text
 npm run inspect                               # visual solver debugger on http://127.0.0.1:8766
+npm run vb3d -- run <video|fixture.json> --calib clicks.json --contacts cuts.json --out result.json   # physics-only 3D path (src/vb3d)
 
 npm run server               # python/server.py, analysis server + API on :8765
 npm run web                  # Vite on :1420, proxies /api to the server (or to $VB_ANALYSIS_SERVER)
@@ -36,6 +37,8 @@ The work is split across two runtimes:
 Who runs the analyzer depends on the platform. `src/platform/backend.ts` picks one of two backends:
 - `tauriBackend.ts`: the desktop app. Rust (`src-tauri/src/lib.rs`) spawns `python/analyzer.py` with the venv Python and relays its messages.
 - `serverBackend.ts`: browser, PWA and Tauri mobile. Videos are uploaded in chunks to `python/server.py`, which does the same job as `lib.rs` (one warm analyzer, a job queue) and also stores the match library. `server.py` uses the **standard library only**.
+
+`src/vb3d/` is a separate physics-only fitter (manual contact cuts, spec world frame: x along the sidelines, y along the net, z up). It is not wired into the app. See EVAL.md section 16.
 
 On a moving camera, the analyzer stores the ball and players in the court-calibration frame's coordinates (`ball_ref_pos`, `players_ref`, `ref_from_frame`), and the solver uses those when they are present.
 

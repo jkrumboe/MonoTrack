@@ -17,7 +17,8 @@
     "inspect": "vite-node src/eval/inspect.ts",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.eval.json",
     "eval:diag": "vite-node src/eval/diag.ts",
-    "eval:splits": "vite-node src/eval/splits.ts"
+    "eval:splits": "vite-node src/eval/splits.ts",
+    "vb3d": "vite-node --config src/vb3d/vite-node.config.mjs src/vb3d/cli.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",

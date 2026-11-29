@@ -375,3 +375,81 @@ Tried and not kept:
 - **A dark-line mask** (ridge darker than the floor on both sides, near grey), the same detector run on it. It finds a court on the sample frame, but a wrong one (side view). With it the left sideline ranks 2nd of the steep line candidates, but the centre and far end lines rank 31st and 39th of the shallow ones, behind basketball lines, and the right sideline is not found at all.
 
 For courts like this one the usable route is the hand alignment in the app. Detecting them would need lines averaged over many frames (players removed) and a line filter for paired hairlines, then a fit that tolerates a missing sideline: a larger piece of work, to be measured with `--vb14`.
+
+## 16. vb3d: physics-only 3D path from one camera, M1-M2 (2026-11-29)
+
+`src/vb3d/` is a second, separate 3D fitter built to a spec. It is not wired into the app and the app's solver is unchanged. It uses physics only: each flight between two contacts is fitted from gravity (plus drag if enabled) through a calibrated camera, with the contacts cut by hand. It has its own world frame for export (x along the sidelines, y along the net, z up). It runs with `npm run vb3d` (see [src/vb3d/cli.ts](src/vb3d/cli.ts)) and is tested by `src/vb3d/*.test.ts`. The analyzer now times frames from the PTS (`FrameClock`) and not from frame / fps. All 11 clips with a video are constant frame rate, so their fixtures did not change (`python/retime_fixture.py --check`: 0.0 ms). `France_vs_Japan` has no video to check.
+
+### Synthetic results (spec tests, `npx vitest run src/vb3d`)
+
+Camera 6 m behind the baseline, 4 m up, f = 1500 px, 1920x1080, 30 fps. Flights are flown with drag k = 0.012, with 10% of frames missing and 2 outliers of 30-80 px. Drag is fitted around a prior of 0.012 ± 0.004.
+
+| Test | Result |
+|---|---|
+| Calibration, 1 px click noise, 14-16 points, 5 seeds x 2 views | f within 0.1-0.6%, centre 3-9 cm (limits 2%, 10 cm) |
+| Linear init, noise-free, drag-free | p0 and v0 exact to 1e-7 mm (limit 1 mm) |
+| Serve, 1 px noise, 10 seeds | 3D RMSE median 6 cm (max 16), landing median 11 cm (max 27) |
+| Serve, 1.5 px noise, 20 seeds | 3D median 9 / p90 17 cm, landing median 16 / p90 33 cm; with the true k: 4 / 17 cm |
+| Spike seen end-on, alone | metres off (depth sigma ~2 m, so flagged); **spec's 15 cm not met** |
+| Spike seen end-on, landing pinned at the cut frame | 3D median 30 cm, landing 30 cm; with the exact landing time: 5-8 cm |
+| Short (8-frame) set: joint rally fit vs alone, 10 seeds | joint 4-46 cm (median 21), alone 1-14 m |
+| End-to-end pipeline with ±8 ms frame-time jitter | 3D RMSE 7 cm over the rally |
+| Depth sigma: end-on vs side-on flight | 0.13 vs 0.07 m |
+
+- **One camera does not fix the depth of a short end-on flight.** An end-on spike leaves the frame after about 10 detections, and over 0.4 s gravity sags 0.8 m, which is too little to fix depth along the view. This holds at 60 fps with no outliers too (median 0.4-2.5 m). A floor contact at the end fixes it, but the cut only gives the landing time to ±half a frame, which is ±30 cm at 20 m/s.
+- **Fitting k costs about half the accuracy** on a single flight (serve median 9 cm with k fitted, 4 cm with the true k).
+
+### Real clips (tuning clips only, labelled court and touches as the cuts)
+
+All real clips are pan/zoom broadcast. vb3d therefore fits in the analyzer's reference-frame image (a virtual static camera), and the labelled courts have floor points only.
+
+| Clip | Calibration mean px: app / vb3d / vb3d + k1 | Flights | Median rmse px (drag off / fit) | Flagged (drag off) |
+|---|---|---|---|---|
+| pol_ita_r1 | 3.72 / 3.70 / 3.46 | 4 | 5.99 / 5.79 | 4 |
+| pol_ita_r2 | 4.33 / 4.34 / 2.30 | 5 | 4.15 / 2.38 | 3 |
+| pol_ita_r4 | 4.30 / 4.29 / 2.26 | 4 | 6.68 / 4.77 | 4 |
+| pol_ita_r5 | 4.44 / 4.44 / 2.01 | 2 | 7.63 / 6.89 | 2 |
+| pol_ita_r7 | 4.53 / 4.52 / 2.04 | 5 | 6.43 / 5.85 | 5 |
+| usa_jap_r1 | 2.05 / 2.06 / 1.73 | 1 (2 skipped) | 1.81 / 1.82 | 0 |
+| usa_jap_r3 | 3.75 / 3.64 / 1.92 | 16 | 2.90 / 2.86 | 12 |
+| usa_jap_r4 | 3.42 / 3.40 / 1.96 | 2 | 8.02 / 6.73 | 1 |
+
+- **The calibration agrees with the app's** to within 0.1 px. Neither passes the 2 px gate without lens distortion. With k1, five of eight clips pass.
+- **When drag is fitted, k comes out at 0.025-0.07, not 0.012**, and the reprojection error improves. More than air drag is being absorbed, probably spin and the error of the camera-motion warp. Drag stays opt-in.
+- **Most real flights are flagged.** Depth along the view (across the court, for these side cameras) is weak. One set in pol_ita_r1 slid 13 m towards the camera until it met the hall wall. The walls are now left out of the uncertainty, and a flight held in by them is flagged.
+
+### Tried and not kept
+
+- **Fitting the landing time** of a flight that ends on the floor, with a prior of one frame or of a uniform half frame. This lets the path slide along the depth again (spike median 28-56 cm, p90 up to 1.2 m), worse than holding the cut time. At an interior contact, fitting the contact time *is* kept, because both neighbouring flights have detections there. It took the short set from a median of 39 to 21 cm.
+- **Fitting k1 by default** was first left off: with no real distortion, k1 trades against camera depth (centre error up to 10.8 cm). It has since been turned on by default (see below).
+- **Outlier rejection with no limit.** When the first fit is wrong, it drops good detections (7-8 of 12). A flight now keeps all its detections when the fit disowns more than a quarter of them.
+
+### Ball-size cue and k1 on by default (2026-11-29, later)
+
+**The size cue.** Each detection with a measured diameter (`ball_diameter_px`, or `ball_ref_diameter_px` on a moving camera) adds a log-depth term: depth ≈ f R / r, with r corrected for the lens distortion. The weight is 10 px per unit of log depth, so a 15%-noisy size counts about as much as one 1.5 px position. Sizes more than 35% off the fit are dropped (their 2D position is kept). One scale on the size depths is fitted per rally (prior ±15%), because measured size is biased and at 20 m a 1% bias is 20 cm. Turn the cue off with `--no-size`. Synthetic, 20 seeds, 1 px noise, 2 outliers:
+
+| Case | 3D RMSE median / p90 (cm) |
+|---|---|
+| End-on spike, no size | 99 / 341 |
+| End-on spike, 15% size, scale fitted | 95 / 181 |
+| End-on spike, 15% size, scale held at 1 | 64 / 101 |
+| Serve, no size | 6 / 12 |
+| Serve, 15% size, scale fitted | 8 / 18 |
+| Serve, 15% size + 1 px bias: scale held / fitted | 16 / 10 (median) |
+
+- **Size cuts the bad tail but does not make the spike accurate.** Ten size readings at 15% give depth to about 5%, which is 0.5-1 m at 12-20 m. The spec's 15 cm on an end-on spike stays out of reach.
+- **Size hurts a little where gravity already fixes depth** (serve 6 → 8 cm). Without the fitted scale, a 1 px bias ruins it (36 cm with the first version, weight 25).
+- **Tried and not kept:** the app solver's weight of 25 with no scale. That gave the serve a median of 12 cm, 36 cm with a 1 px bias.
+
+**Real clips, tuning only.** The measure is ball-to-feet: at each labelled touch, the horizontal distance from the fitted ball to the toucher's labelled feet on the floor (40 touches).
+
+| | Median (m) | p75 (m) | Flagged flights |
+|---|---|---|---|
+| size off, k1 off | 2.17 | 4.38 | 33/39 |
+| size on, k1 off | 2.17 | 4.01 | 33/39 |
+| size off, k1 on | 2.30 | 5.17 | 33/39 |
+| size on, k1 on (now the default) | 2.04 | 4.76 | 32/39 |
+
+None of these differences is beyond noise on 40 touches. The fixtures measure a size on 38-78% of detections, with a spread of ±30-40%, wider than the 15% simulated. On pol_ita_r1 the fitted scale is 0.61 (3σ off its prior), and 25 of 39 sizes are dropped as off the fit. Either the sizes or the geometry is wrong there. The app's solver does better on the same measure (touch position 1.2-1.6 m, sections 4 and 14).
+
+**k1 on by default.** Over 20 seeds of 1 px click noise, f stays within 1.5%. The camera centre has a median of 8-9 cm on an ideal lens, but up to 31 cm on single seeds (k1 trades against the camera's distance). On a lens with k1 = -0.1 the median is 12 cm, which misses the spec's 10 cm. Without k1, the ideal lens does better (2-3 of 20 seeds over 10 cm), but the k1 = -0.1 lens is off on every seed (up to 66 cm, f 3.4%). The broadcast clips fit k1 = 0.07-0.20, and their mean reprojection error drops from 3.4-4.5 px to 1.7-2.3 px. Narrowing the k1 prior (0.2 → 0.05) changed neither. Turn it off with `--no-k1`.

@@ -21,6 +21,6 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src"],
-  "exclude": ["src/eval"],
+  "exclude": ["src/eval", "src/vb3d/cli.ts"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

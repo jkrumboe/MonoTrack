@@ -4,5 +4,5 @@
     "lib": ["ES2022", "DOM"],
     "types": ["node"]
   },
-  "include": ["src/eval", "src/utils", "src/hooks/useAnalysis.ts"]
+  "include": ["src/eval", "src/utils", "src/vb3d", "src/hooks/useAnalysis.ts"]
 }

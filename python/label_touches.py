@@ -62,6 +62,7 @@ VIEW_W = 1280
 #                left sideline is x = -4.5
 NET_TAPE_Y = 2.43            # top of the net tape, men
 ANTENNA_TOP_Y = NET_TAPE_Y + 0.8
+NET_BOTTOM_Y = NET_TAPE_Y - 1.0  # the net band is 1 m tall
 COURT_POINTS = {
     "side": [
         ("far sideline, left end", (4.5, -9)),
@@ -81,6 +82,9 @@ COURT_POINTS = {
         ("far antenna, at the net tape", (4.5, 0, NET_TAPE_Y)),
         ("near antenna, top", (-4.5, 0, ANTENNA_TOP_Y)),
         ("near antenna, at the net tape", (-4.5, 0, NET_TAPE_Y)),
+        # Bottom of the net band at the antennas (appended, so older labels keep their ids).
+        ("far antenna, at the net bottom", (4.5, 0, NET_BOTTOM_Y)),
+        ("near antenna, at the net bottom", (-4.5, 0, NET_BOTTOM_Y)),
     ],
     "behind": [
         ("far baseline, left end", (-4.5, -9)),
@@ -97,6 +101,8 @@ COURT_POINTS = {
         ("left antenna, at the net tape", (-4.5, 0, NET_TAPE_Y)),
         ("right antenna, top", (4.5, 0, ANTENNA_TOP_Y)),
         ("right antenna, at the net tape", (4.5, 0, NET_TAPE_Y)),
+        ("left antenna, at the net bottom", (-4.5, 0, NET_BOTTOM_Y)),
+        ("right antenna, at the net bottom", (4.5, 0, NET_BOTTOM_Y)),
     ],
 }
 NUM_KEYS = [ord(c) for c in "1234567890"]
